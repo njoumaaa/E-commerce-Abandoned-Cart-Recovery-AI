@@ -1,0 +1,557 @@
+{
+  "name": "E-commerce Abandoned Cart Recovery AI",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "abandoned-cart",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000001",
+      "name": "Webhook - Cart Abandoned",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse abandoned cart data from Shopify webhook\nconst cart = $input.first().json.body || $input.first().json;\n\nconst customerName = cart.customer?.first_name || 'there';\nconst customerEmail = cart.customer?.email || cart.email;\nconst customerPhone = cart.customer?.phone || cart.phone;\nconst cartTotal = cart.total_price || cart.subtotal_price || '0';\nconst cartItems = (cart.line_items || []).map(item => ({\n  name: item.title || item.name,\n  quantity: item.quantity,\n  price: item.price,\n  image: item.image?.src || ''\n}));\nconst cartId = cart.id || cart.token;\nconst isHighValue = parseFloat(cartTotal) > 100;\n\nreturn [{\n  json: {\n    cartId,\n    customerName,\n    customerEmail,\n    customerPhone,\n    cartTotal,\n    cartItems,\n    itemCount: cartItems.length,\n    isHighValue,\n    cartUrl: cart.abandoned_checkout_url || `https://yourstore.myshopify.com/checkouts/${cartId}/recover`,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000002",
+      "name": "Parse Cart Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $env.ABANDONED_CARTS_SHEET_URL }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "AbandonedCarts"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000003",
+      "name": "Log Abandoned Cart",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "hours"
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Wait 1 Hour",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-phone",
+              "leftValue": "={{ $('Parse Cart Data').first().json.customerPhone }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000005",
+      "name": "Has Phone Number?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v18.0/{{ $env.WHATSAPP_PHONE_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.WHATSAPP_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $('Parse Cart Data').first().json.customerPhone }}\",\n  \"type\": \"template\",\n  \"template\": {\n    \"name\": \"abandoned_cart_reminder\",\n    \"language\": { \"code\": \"en\" },\n    \"components\": [\n      {\n        \"type\": \"body\",\n        \"parameters\": [\n          { \"type\": \"text\", \"text\": \"{{ $('Parse Cart Data').first().json.customerName }}\" },\n          { \"type\": \"text\", \"text\": \"{{ $('Parse Cart Data').first().json.cartItems[0]?.name || 'your items' }}\" },\n          { \"type\": \"text\", \"text\": \"{{ $('Parse Cart Data').first().json.cartUrl }}\" }\n        ]\n      }\n    ]\n  }\n}",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000006",
+      "name": "Send WhatsApp Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "amount": 24,
+        "unit": "hours"
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000007",
+      "name": "Wait 24 Hours",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1320, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "=Write a friendly abandoned cart recovery email for {{ $('Parse Cart Data').first().json.customerName }}.\n\nCart details:\n- Items: {{ $('Parse Cart Data').first().json.cartItems.map(i => i.name).join(', ') }}\n- Total: ${{ $('Parse Cart Data').first().json.cartTotal }}\n- Cart link: {{ $('Parse Cart Data').first().json.cartUrl }}\n\nRules:\n- Subject line (catchy, under 50 chars)\n- Casual, friendly tone\n- Create urgency without being pushy\n- Mention specific items they left behind\n- Include clear CTA button text\n- Under 150 words\n\nOutput as JSON: {\"subject\": \"...\", \"body\": \"...\", \"ctaText\": \"...\"}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 500
+        }
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000008",
+      "name": "AI Generate Recovery Email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.6,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Parse Cart Data').first().json.customerEmail }}",
+        "subject": "=You left something behind, {{ $('Parse Cart Data').first().json.customerName }}!",
+        "message": "={{ $json.message.content }}",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000009",
+      "name": "Send Recovery Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1760, 300]
+    },
+    {
+      "parameters": {
+        "amount": 48,
+        "unit": "hours"
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000010",
+      "name": "Wait 48 Hours",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1980, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://{{ $env.SHOPIFY_STORE }}.myshopify.com/admin/api/2024-01/checkouts/{{ $('Parse Cart Data').first().json.cartId }}.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $env.SHOPIFY_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000011",
+      "name": "Check If Purchased",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-not-completed",
+              "leftValue": "={{ $json.checkout.completed_at }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000012",
+      "name": "Still Not Purchased?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2420, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate a discount code via Shopify API\nconst cartData = $('Parse Cart Data').first().json;\nconst discountPercent = cartData.isHighValue ? 15 : 10;\nconst discountCode = `COMEBACK${Date.now().toString(36).toUpperCase()}`;\n\nreturn [{\n  json: {\n    discountCode,\n    discountPercent,\n    customerName: cartData.customerName,\n    customerEmail: cartData.customerEmail,\n    cartUrl: `${cartData.cartUrl}?discount=${discountCode}`,\n    cartTotal: cartData.cartTotal,\n    isHighValue: cartData.isHighValue\n  }\n}];"
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000013",
+      "name": "Generate Discount Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2640, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $env.SHOPIFY_STORE }}.myshopify.com/admin/api/2024-01/price_rules.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $env.SHOPIFY_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"price_rule\": {\n    \"title\": \"{{ $json.discountCode }}\",\n    \"target_type\": \"line_item\",\n    \"target_selection\": \"all\",\n    \"allocation_method\": \"across\",\n    \"value_type\": \"percentage\",\n    \"value\": \"-{{ $json.discountPercent }}\",\n    \"usage_limit\": 1,\n    \"starts_at\": \"{{ new Date().toISOString() }}\",\n    \"ends_at\": \"{{ new Date(Date.now() + 72*60*60*1000).toISOString() }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000014",
+      "name": "Create Shopify Discount",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2860, 200]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Generate Discount Code').first().json.customerEmail }}",
+        "subject": "=Here's {{ $('Generate Discount Code').first().json.discountPercent }}% off - just for you!",
+        "message": "=Hi {{ $('Generate Discount Code').first().json.customerName }},\n\nWe noticed you were eyeing some great items! Here's a special {{ $('Generate Discount Code').first().json.discountPercent }}% discount to help you decide.\n\nUse code: {{ $('Generate Discount Code').first().json.discountCode }}\n\n👉 Complete your order: {{ $('Generate Discount Code').first().json.cartUrl }}\n\nThis offer expires in 72 hours!\n\nCheers,\nThe Team",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000015",
+      "name": "Send Discount Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [3080, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-high-value",
+              "leftValue": "={{ $('Parse Cart Data').first().json.isHighValue }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000016",
+      "name": "Is High Value Cart?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3300, 200]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.SALES_TEAM_TELEGRAM_CHAT_ID }}",
+        "text": "=🛒 *High-Value Cart Alert!*\n\n👤 Customer: {{ $('Parse Cart Data').first().json.customerName }}\n📧 Email: {{ $('Parse Cart Data').first().json.customerEmail }}\n📱 Phone: {{ $('Parse Cart Data').first().json.customerPhone || 'N/A' }}\n💰 Cart Value: ${{ $('Parse Cart Data').first().json.cartTotal }}\n\n📦 Items:\n{{ $('Parse Cart Data').first().json.cartItems.map(i => '  • ' + i.name + ' (x' + i.quantity + ')').join('\\n') }}\n\n⚡ Discount sent: {{ $('Generate Discount Code').first().json.discountCode }} ({{ $('Generate Discount Code').first().json.discountPercent }}% off)\n\n🔗 Consider personal outreach!",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000017",
+      "name": "Notify Sales Team",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [3520, 100]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Parse Cart Data').first().json.customerEmail }}",
+        "subject": "=Still no website for {{ $('Parse Cart Data').first().json.customerName }}?",
+        "message": "=Looks like you already completed your purchase - great choice! 🎉\n\nThank you for shopping with us!",
+        "options": {}
+      },
+      "id": "d1b2c3d4-0004-4000-8000-000000000018",
+      "name": "Send Recovery Email Fallback",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1100, 400]
+    }
+  ],
+  "connections": {
+    "Webhook - Cart Abandoned": {
+      "main": [
+        [
+          {
+            "node": "Parse Cart Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Cart Data": {
+      "main": [
+        [
+          {
+            "node": "Log Abandoned Cart",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Abandoned Cart": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 Hour",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1 Hour": {
+      "main": [
+        [
+          {
+            "node": "Has Phone Number?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Phone Number?": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Recovery Email Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Reminder": {
+      "main": [
+        [
+          {
+            "node": "Wait 24 Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Recovery Email Fallback": {
+      "main": [
+        [
+          {
+            "node": "Wait 24 Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 24 Hours": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Recovery Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Generate Recovery Email": {
+      "main": [
+        [
+          {
+            "node": "Send Recovery Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Recovery Email": {
+      "main": [
+        [
+          {
+            "node": "Wait 48 Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 48 Hours": {
+      "main": [
+        [
+          {
+            "node": "Check If Purchased",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check If Purchased": {
+      "main": [
+        [
+          {
+            "node": "Still Not Purchased?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still Not Purchased?": {
+      "main": [
+        [
+          {
+            "node": "Generate Discount Code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Generate Discount Code": {
+      "main": [
+        [
+          {
+            "node": "Create Shopify Discount",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Shopify Discount": {
+      "main": [
+        [
+          {
+            "node": "Send Discount Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Discount Email": {
+      "main": [
+        [
+          {
+            "node": "Is High Value Cart?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High Value Cart?": {
+      "main": [
+        [
+          {
+            "node": "Notify Sales Team",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "1",
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "E-commerce"
+    },
+    {
+      "name": "Cart Recovery"
+    },
+    {
+      "name": "Shopify"
+    }
+  ],
+  "pinData": {}
+}
